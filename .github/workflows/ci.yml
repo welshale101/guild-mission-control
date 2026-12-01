@@ -1,0 +1,59 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.3
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  container:
+    name: Build and smoke-test container
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate Compose and build image
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          docker build --tag gmc:ci .
+      - name: Check compiled entry point, web assets and writable SQLite volume
+        run: |
+          docker run --rm --read-only --volume /app/data --entrypoint node gmc:ci --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { existsSync } from "node:fs";
+            import { DatabaseSync } from "node:sqlite";
+            for (const path of [
+              "dist/main.js", "dist/maintenance.js", "dist/portal/portal.js",
+              "dist/public/assets/main.js", "dist/public/assets/console.js",
+              "web/public/index.html", "web/public/app.css", "web/public/favicon.svg"
+            ]) assert.equal(existsSync(path), true, `Missing ${path}`);
+            assert.notEqual(process.getuid(), 0);
+            const database = new DatabaseSync(process.env.SQLITE_PATH);
+            database.exec("CREATE TABLE smoke_test (value INTEGER NOT NULL)");
+            database.prepare("INSERT INTO smoke_test VALUES (?)").run(42);
+            assert.equal(database.prepare("SELECT value FROM smoke_test").get().value, 42);
+            database.close();
+          '
