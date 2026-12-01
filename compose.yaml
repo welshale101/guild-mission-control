@@ -1,0 +1,32 @@
+name: guild-mission-control
+
+services:
+  gmc:
+    build: .
+    env_file: .env
+    environment:
+      SQLITE_PATH: /app/data/gmc.sqlite
+      HOST: 0.0.0.0
+      PORT: "3000"
+    ports:
+      - "127.0.0.1:${GMC_HOST_PORT:-3000}:3000"
+    volumes:
+      - mission-data:/app/data
+    tmpfs:
+      - /tmp
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  mission-data:

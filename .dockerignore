@@ -1,0 +1,11 @@
+**
+!package.json
+!package-lock.json
+!tsconfig*.json
+!src/
+!src/**
+!web/
+!web/src/
+!web/src/**
+!web/public/
+!web/public/**

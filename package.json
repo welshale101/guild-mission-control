@@ -1,0 +1,25 @@
+{
+  "name": "guild-mission-control",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted Discord mission board and web portal for gaming communities",
+  "type": "module",
+  "engines": {
+    "node": ">=24.22.0 <25"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.web.json",
+    "start": "node --env-file-if-exists=.env dist/main.js",
+    "test": "tsc -p tsconfig.test.json && tsc -p tsconfig.web.json --noEmit && node --test \".test-dist/tests/*.test.js\"",
+    "backup": "node --env-file-if-exists=.env dist/maintenance.js backup",
+    "export:postgres": "node --env-file-if-exists=.env dist/maintenance.js export:postgres"
+  },
+  "dependencies": {
+    "discord.js": "14.28.1",
+    "fastify": "5.12.8"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "5.9.3"
+  }
+}

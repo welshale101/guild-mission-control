@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.test-dist/
+coverage/
+.env
+.env.*
+!.env.example
+data/
+backups/
+/gmc-postgres.sql
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
+*.log
