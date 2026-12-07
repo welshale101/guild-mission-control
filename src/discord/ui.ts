@@ -12,13 +12,14 @@ import {
   escapeMarkdown,
   type APISelectMenuOption,
 } from 'discord.js';
-import { CATEGORIES, isActive, type Category, type Mission, type MissionEvent, type Preferences, type Profile, type Status } from '../domain.js';
+import { CATEGORIES, isActive, normalizedRole, type Category, type Mission, type MissionEvent, type MissionInput, type Preferences, type Profile, type Status } from '../domain.js';
 
 export const prefix = 'gmc:';
 export const allowedMentions = { parse: [] };
 const accentColor = 0x5ed3da;
 
 export type MissionMessage = {
+  content?: string;
   embeds: EmbedBuilder[];
   components: (ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>)[];
   allowedMentions: typeof allowedMentions;
@@ -119,24 +120,81 @@ function privateView(embedItem: EmbedBuilder, ...components: MissionMessage['com
   return { embeds: [embedItem], components, allowedMentions };
 }
 
-export function categoryPicker(): MissionMessage {
-  return privateView(embed('Post Mission', 'Choose the category that best describes your mission.'),
-    selectRow('new-category', 'Select a mission category', categoryOptions()));
+export const defaultCrewSize = 4;
+
+function crewSizeOptions(capacity: number): APISelectMenuOption[] {
+  return Array.from({ length: 25 }, (_, index) => {
+    const seats = index + 1;
+    return { label: `${seats} ${seats === 1 ? 'seat' : 'seats'}`, value: String(seats), default: seats === capacity };
+  });
 }
 
-export function postModal(category: Category): ModalBuilder {
-  return modal(`new:${category}`, `Post ${category} Mission`,
+export function categoryPicker(capacity = defaultCrewSize): MissionMessage {
+  return privateView(embed('Post Mission', 'Choose the total crew size, then pick a mission category. The mission lead has a separate seat.'),
+    selectRow('new-size', 'Total crew size', crewSizeOptions(capacity)),
+    selectRow(`new-category:${capacity}`, 'Select a mission category', categoryOptions()));
+}
+
+function missionFields(): LabelBuilder[] {
+  return [
     inputLabel('title', 'Mission title', 90, { required: true }),
     inputLabel('description', 'Mission briefing', 1000, { required: true, multiline: true }),
     inputLabel('starts', 'Start time (optional)', 32, { description: 'Use 2027-01-15 20:00 UTC or 2027-01-15T15:00-05:00. Leave blank for unscheduled missions.' }),
     inputLabel('rally', 'In-game rally point (optional)', 150),
-    inputLabel('crew', 'Crew seats and role reservations', 500, {
-      required: true,
+  ];
+}
+
+export function postModal(category: Category, capacity: number): ModalBuilder {
+  return modal(`new:${category}:${capacity}`, `Post ${category} Mission`, ...missionFields(),
+    inputLabel('roles', 'Open crew roles (optional)', 500, {
       multiline: true,
-      value: '4',
-      description: 'Enter total crew seats on line 1. Optional reservations follow, one per line, in Pilot, 1 format.',
+      description: `${capacity} open ${capacity === 1 ? 'seat' : 'seats'}. One role per line, like Coordinator, 1. Blank means General Crew.`,
     }),
   );
+}
+
+const crewRoleNames = [
+  'Coordinator', 'Support', 'Scout', 'Medic', 'Engineer', 'Security', 'Logistics',
+  'Guide', 'Builder', 'Trainer',
+];
+
+export function crewSetup(draftId: string, capacity: number, slots: MissionInput['slots']): MissionMessage {
+  const reserved = slots.reduce((sum, { count }) => sum + count, 0);
+  const allocations = slots.map(({ name, count }) => `${safeText(name, 80)} · ${count}`);
+  allocations.push(`General Crew · ${capacity - reserved}`);
+  const card = embed('Post Mission', 'Choose your total crew size, add any roles, then pick a mission category. The mission lead has a separate seat.')
+    .addFields({ name: 'Crew seats', value: allocations.join('\n') });
+  return privateView(card,
+    selectRow(`draft-size:${draftId}`, 'Total crew size', crewSizeOptions(capacity)),
+    buttonRow(button(`draft-role:${draftId}`, 'Add or Edit Crew Role')),
+    selectRow(`draft-category:${draftId}`, 'Select a mission category', categoryOptions()));
+}
+
+export function crewRoleOptions(slots: MissionInput['slots']): APISelectMenuOption[] {
+  const options = new Map<string, APISelectMenuOption>(crewRoleNames.map((name) => [
+    normalizedRole(name), { label: name, value: `role:${name}` },
+  ]));
+  for (const { name, count } of slots) {
+    options.set(normalizedRole(name), {
+      label: name, value: `role:${name}`, description: `${count} ${count === 1 ? 'seat' : 'seats'} reserved`,
+    });
+  }
+  return [...options.values(), { label: 'Custom role', value: 'custom', description: 'Enter a role name below.' }];
+}
+
+export function crewRoleModal(draftId: string, slots: MissionInput['slots']): ModalBuilder {
+  return modal(`draft-role:${draftId}`, 'Add or Edit Crew Role',
+    new LabelBuilder().setLabel('Crew role').setStringSelectMenuComponent(
+      new StringSelectMenuBuilder().setCustomId('role').setPlaceholder('Select a crew role').setRequired(true)
+        .addOptions(crewRoleOptions(slots)),
+    ),
+    inputLabel('count', 'Seats for this role', 2, { required: true, description: 'Enter a whole number. Enter 0 to remove the role.' }),
+    inputLabel('custom-role', 'Custom role name', 40, { description: 'Enter a name when you select Custom role.' }),
+  );
+}
+
+export function draftedPostModal(category: Category, draftId: string): ModalBuilder {
+  return modal(`new-draft:${draftId}:${category}`, `Post ${category} Mission`, ...missionFields());
 }
 
 export function missionUrl(mission: Mission): string | null {
@@ -197,8 +255,10 @@ function missionCard(mission: Mission): EmbedBuilder {
 
 export function missionMessage(mission: Mission): MissionMessage {
   const controls: ButtonBuilder[] = [];
+  const openSeats = Math.max(0, mission.capacity - mission.roster.length);
   if (mission.status === 'open') {
-    controls.push(missionComponent('join', mission, 'Join Crew', ButtonStyle.Success)
+    const joinLabel = mission.slots.length ? 'Choose Crew Role' : 'Join Crew';
+    controls.push(missionComponent('join', mission, joinLabel, ButtonStyle.Success)
       .setDisabled(mission.roster.length >= mission.capacity));
   }
   if (isActive(mission.status)) controls.push(
@@ -207,7 +267,14 @@ export function missionMessage(mission: Mission): MissionMessage {
     missionComponent('manage', mission, 'Manage Mission'),
   );
   controls.push(missionComponent('log', mission, 'Activity Log'));
-  return privateView(missionCard(mission), buttonRow(...controls));
+  const availability = mission.status === 'open'
+    ? `${openSeats} open crew ${openSeats === 1 ? 'seat' : 'seats'}`
+    : statusLabels[mission.status];
+  const briefing = safeText(mission.description.replace(/\s+/g, ' '), 120);
+  return {
+    ...privateView(missionCard(mission), buttonRow(...controls)),
+    content: `${availability} · ${briefing}`,
+  };
 }
 
 export function missionDetails(mission: Mission): MissionMessage {
@@ -357,8 +424,8 @@ export function activityView(mission: Mission, events: MissionEvent[], offset: n
 
 export function helpView(): MissionMessage {
   return privateView(embed('Help and Instructions').addFields(
-    { name: 'Post and recruit', value: 'Pick a category, add the briefing, and specify any seats you want to reserve. Discuss logistics in the mission thread.' },
-    { name: 'Find and join a mission', value: 'Browse by category. Open a mission post, select Join Crew, and choose a seat. Use Leave Crew if your plans change.' },
+    { name: 'Post and recruit', value: 'Choose **Total crew size** (1–25). Use **Add or Edit Crew Role** to select a role and type its seat count. Repeat to add more roles. Select a role and enter `0` to remove it. Unreserved seats stay open to General Crew. Pick a category when your crew is ready. The mission lead has a separate seat.' },
+    { name: 'Find and join a mission', value: 'Open a mission post and select **Choose Crew Role** or **Join Crew**. Pick an available seat. Use **Leave Crew** if your plans change.' },
     { name: 'Coordinate and close', value: 'Crew members can request in-game help. The mission lead or a moderator can start, complete, or cancel the mission. Open Activity Log to review changes.' },
     { name: 'Manage your account', value: 'Use My Missions and Mission History to find previous posts. Set your profile details in Player Profile and opt in to Discord DMs in Notification Preferences.' },
   ));

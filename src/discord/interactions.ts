@@ -4,11 +4,12 @@ import {
   type ButtonInteraction,
   type ChatInputCommandInteraction,
   type Interaction,
+  type ModalMessageModalSubmitInteraction,
   type ModalSubmitInteraction,
   type StringSelectMenuInteraction,
 } from 'discord.js';
 import type { FastifyBaseLogger } from 'fastify';
-import { DomainError, isActive, type Actor, type Board, type Category, type Mission, type MissionInput, type Status } from '../domain.js';
+import { boundedText, DomainError, isActive, normalizedRole, type Actor, type Board, type Category, type Mission, type MissionInput, type Status } from '../domain.js';
 import type { Store } from '../store.js';
 import { safeError } from './errors.js';
 import {
@@ -18,6 +19,11 @@ import {
   assistanceModal,
   categoryPicker,
   crewPicker,
+  crewRoleModal,
+  crewRoleOptions,
+  crewSetup,
+  defaultCrewSize,
+  draftedPostModal,
   helpView,
   missionDetails,
   missionList,
@@ -45,6 +51,10 @@ interface Dependencies {
 
 class InputError extends Error {}
 
+type CrewPlan = Pick<MissionInput, 'capacity' | 'slots'>;
+type CrewDraft = CrewPlan & { guildId: string; userId: string; expiresAt: number; updating?: boolean };
+const crewDraftLifetimeMs = 15 * 60_000;
+
 export function parseStartsAt(input: string): string | null {
   const value = input.trim();
   if (!value) return null;
@@ -63,21 +73,43 @@ export function parseStartsAt(input: string): string | null {
   return new Date(localTimestamp - offsetMinutes * 60_000).toISOString();
 }
 
-export function parseCrew(input: string): Pick<MissionInput, 'capacity' | 'slots'> {
-  const [capacity, ...entries] = input.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  if (!capacity || !/^\d{1,2}$/.test(capacity) || Number(capacity) < 1 || Number(capacity) > 25) {
-    throw new InputError('Enter the number of crew seats from 1 to 25 on the first line. The mission lead has a separate seat.');
+function parseCrewSize(input: string, error = 'Choose a crew size from 1 to 25. The mission lead has a separate seat.'): number {
+  const capacity = Number(input);
+  if (!/^\d{1,2}$/.test(input) || capacity < 1 || capacity > 25) {
+    throw new InputError(error);
   }
-  const slots = entries.map((entry) => {
+  return capacity;
+}
+
+function crewLines(input: string): string[] {
+  return input.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+function parseCrewRoles(entries: string[]): MissionInput['slots'] {
+  return entries.map((entry) => {
     const separator = entry.lastIndexOf(',');
     const name = entry.slice(0, separator).trim();
     const count = entry.slice(separator + 1).trim();
     if (separator < 1 || !name || !/^\d{1,2}$/.test(count) || Number(count) < 1) {
-      throw new InputError('Enter each reserved role on its own line using the format Pilot, 1.');
+      throw new InputError('Enter each reserved role on its own line using the format Support, 1.');
     }
     return { name, count: Number(count) };
   });
-  return { capacity: Number(capacity), slots };
+}
+
+export function parseCrew(input: string): CrewPlan {
+  const [size = '', ...entries] = crewLines(input);
+  return {
+    capacity: parseCrewSize(size, 'Enter the number of crew seats from 1 to 25 on the first line. The mission lead has a separate seat.'),
+    slots: parseCrewRoles(entries),
+  };
+}
+
+function validateCrewPlan(capacity: number, slots: CrewPlan['slots']): void {
+  if (slots.length > 10) throw new DomainError('Enter up to 10 named crew roles.');
+  if (slots.reduce((total, slot) => total + slot.count, 0) > capacity) {
+    throw new DomainError('Reserved seats exceed the crew capacity.');
+  }
 }
 
 function actorFor(interaction: MemberInteraction): Actor {
@@ -157,6 +189,46 @@ async function showError(interaction: ExistingReply, content: string): Promise<v
 }
 
 export function createInteractionHandler({ store, syncMission, setupBoard, logger }: Dependencies) {
+  const crewDrafts = new Map<string, CrewDraft>();
+
+  function startCrewDraft(actor: Actor, id: string): CrewDraft {
+    const now = Date.now();
+    for (const [key, draft] of crewDrafts) if (draft.expiresAt <= now) crewDrafts.delete(key);
+    const draft: CrewDraft = {
+      guildId: actor.guildId, userId: actor.userId, capacity: defaultCrewSize, slots: [], expiresAt: now + crewDraftLifetimeMs,
+    };
+    crewDrafts.set(id, draft);
+    return draft;
+  }
+
+  function crewDraft(actor: Actor, id: string): CrewDraft {
+    const draft = crewDrafts.get(id);
+    const now = Date.now();
+    if (!draft || draft.expiresAt <= now || draft.guildId !== actor.guildId || draft.userId !== actor.userId) {
+      throw new InputError('Open Post Mission again to start your own crew setup.');
+    }
+    if (draft.updating) throw new InputError('Wait for the crew setup to refresh, then try again.');
+    draft.expiresAt = now + crewDraftLifetimeMs;
+    return draft;
+  }
+
+  async function updateCrewDraft(
+    interaction: StringSelectMenuInteraction | ModalMessageModalSubmitInteraction,
+    id: string,
+    draft: CrewDraft,
+    plan: CrewPlan,
+  ): Promise<void> {
+    validateCrewPlan(plan.capacity, plan.slots);
+    draft.updating = true;
+    try {
+      await interaction.update(crewSetup(id, plan.capacity, plan.slots));
+      draft.capacity = plan.capacity;
+      draft.slots = plan.slots;
+    } finally {
+      draft.updating = false;
+    }
+  }
+
   function getList(actor: Actor, view: MissionView, offset = 0, category?: Category) {
     const items = store.listMissions(actor.guildId, {
       view,
@@ -205,12 +277,21 @@ export function createInteractionHandler({ store, syncMission, setupBoard, logge
         if (interaction.message.id !== board.controlMessageId) {
           throw new InputError('Open the current Guild Mission Control post to use this control.');
         }
-        if (action === 'post') await reply(interaction, categoryPicker());
+        if (action === 'post') {
+          const draft = startCrewDraft(actor, interaction.id);
+          await reply(interaction, crewSetup(interaction.id, draft.capacity, draft.slots));
+        }
         if (action === 'browse') await reply(interaction, getList(actor, 'active'));
         if (action === 'mine' || action === 'history') await reply(interaction, getList(actor, action));
         if (action === 'preferences') await reply(interaction, preferencesView(store.getPreferences(actor.guildId, actor.userId)));
         if (action === 'profile') await reply(interaction, profileView(store.getProfile(actor.guildId, actor.userId)));
         if (action === 'help') await reply(interaction, helpView());
+        return;
+      }
+      case 'draft-role': {
+        dashboardSource(interaction, board);
+        const draft = crewDraft(actor, key);
+        await interaction.showModal(crewRoleModal(key, draft.slots));
         return;
       }
       case 'page': {
@@ -291,9 +372,25 @@ export function createInteractionHandler({ store, syncMission, setupBoard, logge
   async function onSelect(interaction: StringSelectMenuInteraction, actor: Actor, board: Board, action: string, key: string) {
     const value = interaction.values[0] ?? '';
     switch (action) {
+      case 'draft-size': {
+        dashboardSource(interaction, board);
+        const draft = crewDraft(actor, key);
+        const capacity = parseCrewSize(value);
+        await updateCrewDraft(interaction, key, draft, { capacity, slots: draft.slots });
+        return;
+      }
+      case 'draft-category':
+        dashboardSource(interaction, board);
+        crewDraft(actor, key);
+        await interaction.showModal(draftedPostModal(categoryFrom(value), key));
+        return;
+      case 'new-size':
+        dashboardSource(interaction, board);
+        await interaction.update(categoryPicker(parseCrewSize(value)));
+        return;
       case 'new-category':
         dashboardSource(interaction, board);
-        await interaction.showModal(postModal(categoryFrom(value)));
+        await interaction.showModal(postModal(categoryFrom(value), key ? parseCrewSize(key) : defaultCrewSize));
         return;
       case 'filter':
         dashboardSource(interaction, board);
@@ -325,19 +422,49 @@ export function createInteractionHandler({ store, syncMission, setupBoard, logge
     }
   }
 
-  async function onModal(interaction: ModalSubmitInteraction, actor: Actor, board: Board, action: string, key: string) {
+  async function onModal(interaction: ModalSubmitInteraction, actor: Actor, board: Board, action: string, key: string, value?: string) {
     const field = (name: string) => interaction.fields.getTextInputValue(name);
     switch (action) {
-      case 'new': {
+      case 'draft-role': {
+        dashboardSource(interaction, board);
+        const draft = crewDraft(actor, key);
+        if (!interaction.isFromMessage()) throw new InputError('Open the role form from Post Mission.');
+        const selection = interaction.fields.getStringSelectValues('role')[0];
+        const selectedRole = crewRoleOptions(draft.slots).find((option) => option.value === selection);
+        if (!selectedRole) throw new InputError('Choose a crew role from the dropdown.');
+        const name = selection === 'custom' ? boundedText(field('custom-role'), 'Crew role name', 1, 40) : selectedRole.label;
+        const countInput = field('count').trim();
+        const count = countInput === '0' ? 0 : parseCrewSize(countInput, 'Enter a seat count from 0 to 25. Use 0 to remove a role.');
+        const slots = [...draft.slots];
+        const normalized = normalizedRole(name);
+        const index = slots.findIndex((slot) => normalizedRole(slot.name) === normalized);
+        const existing = slots[index];
+        if (existing) {
+          if (count) slots[index] = { name: existing.name, count };
+          else slots.splice(index, 1);
+        } else if (count) {
+          slots.push({ name, count });
+        }
+        await updateCrewDraft(interaction, key, draft, { capacity: draft.capacity, slots });
+        return;
+      }
+      case 'new':
+      case 'new-draft': {
         dashboardSource(interaction, board);
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const category = categoryFrom(action === 'new-draft' ? value ?? '' : key);
+        let crew: CrewPlan;
+        if (action === 'new-draft') crew = crewDraft(actor, key);
+        else if (value === undefined) crew = parseCrew(field('crew'));
+        else crew = { capacity: parseCrewSize(value), slots: parseCrewRoles(crewLines(field('roles'))) };
         const mission = store.createMission(actor, board.forumId, {
-          category: categoryFrom(key),
+          category,
           title: field('title'),
           description: field('description'),
           startsAt: parseStartsAt(field('starts')),
           rally: field('rally'),
-          ...parseCrew(field('crew')),
+          capacity: crew.capacity,
+          slots: crew.slots,
         }, interaction.id);
         await confirmSaved(interaction, mission, 'Mission saved.');
         return;
@@ -385,7 +512,7 @@ export function createInteractionHandler({ store, syncMission, setupBoard, logge
       if (!board) throw new InputError('Ask a server moderator to run /gmc-setup to configure the mission board.');
       if (interaction.isButton()) await onButton(interaction, actor, board, action, args);
       if (interaction.isStringSelectMenu()) await onSelect(interaction, actor, board, action, args[0] ?? '');
-      if (interaction.isModalSubmit()) await onModal(interaction, actor, board, action, args[0] ?? '');
+      if (interaction.isModalSubmit()) await onModal(interaction, actor, board, action, args[0] ?? '', args[1]);
     } catch (error) {
       if (error instanceof DomainError || error instanceof InputError) {
         await showError(interaction, error.message);

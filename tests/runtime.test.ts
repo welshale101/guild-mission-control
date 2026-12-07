@@ -79,17 +79,18 @@ test('setup preserves an unrelated pinned forum post and does not bind that foru
   assert.equal(store.board(guildId), null);
 });
 
-test('forum sync recovers an accepted post after a lost response and updates its original card', async (t) => {
+test('forum sync keeps one readable starter preview through recovery and a roster update', async (t) => {
   const store = new Store(':memory:');
   t.after(() => store.close());
   store.saveBoard({ guildId, forumId, controlThreadId: '123', controlMessageId: '123' });
   const mission = store.createMission({ guildId, userId: ownerId }, forumId, {
-    category: 'Mining', title: 'Ore run from Relay Station', description: 'Bring a mining ship.', rally: '',
-    startsAt: null, capacity: 2, slots: [{ name: 'Pilot', count: 1 }],
+    category: 'Mining', title: 'Ore run from Relay Station', description: 'Bring hauling equipment.\nUse the west pad.', rally: '',
+    startsAt: null, capacity: 2, slots: [{ name: 'Coordinator', count: 1 }],
   }, missionId);
   let payload: MissionMessage;
   let creates = 0;
   let edits = 0;
+  let replies = 0;
   const clientUser = { id: botId };
   const thread = {
     id: threadId,
@@ -102,9 +103,12 @@ test('forum sync recovers an accepted post after a lost response and updates its
     locked: false,
     fetchStarterMessage: async () => ({
       author: clientUser,
+      content: payload.content,
       embeds: payload.embeds.map((embed) => embed.toJSON()),
+      components: payload.components.map((row) => row.toJSON()),
       edit: async (next: MissionMessage) => { payload = next; edits += 1; },
     }),
+    send: async () => { replies += 1; },
   };
   const active = new Map<string, typeof thread>();
   const forum = {
@@ -113,6 +117,7 @@ test('forum sync recovers an accepted post after a lost response and updates its
     guildId,
     client: { user: clientUser },
     availableTags: [{ name: 'Mining', id: 'tag' }],
+    permissionsFor: (member: { id: string }) => new PermissionsBitField(member.id === crewId ? ['ViewChannel'] : []),
     threads: {
       fetch: async (id: string) => active.get(id),
       fetchActive: async () => ({ threads: active }),
@@ -120,6 +125,7 @@ test('forum sync recovers an accepted post after a lost response and updates its
       create: async (options: { message: MissionMessage; appliedTags: string[]; name: string }) => {
         assert.deepEqual(options.appliedTags, ['tag']);
         assert.equal(options.name, thread.name);
+        assert.deepEqual(options.message.allowedMentions, { parse: [] });
         creates += 1;
         payload = options.message;
         active.set(thread.id, thread);
@@ -133,13 +139,32 @@ test('forum sync recovers an accepted post after a lost response and updates its
   const sync = new DiscordSync(client, store, { warn: () => {} }, guildId);
   await assert.rejects(sync.syncMission(guildId, missionId), /Response lost/);
   assert.equal(store.getMission(guildId, missionId)?.threadId, null);
+  const regularMember = { id: crewId };
+  const permissions = forum.permissionsFor(regularMember);
+  assert.ok(permissions.has('ViewChannel'));
+  assert.equal(permissions.has('ManageThreads'), false);
+  assert.deepEqual(store.getPreferences(guildId, regularMember.id), { newMissions: false, missionUpdates: false, assistance: false });
+  assert.equal(store.outboxSummary(guildId).total, 0);
+  const visibleThread = await forum.threads.fetch(threadId);
+  assert.ok(visibleThread);
+  assert.equal(visibleThread.type, ChannelType.PublicThread);
+  assert.equal(visibleThread.parentId, forumId);
+  const starter = await visibleThread.fetchStarterMessage();
+  assert.equal(starter.content, '2 open crew seats · Bring hauling equipment. Use the west pad.');
+  const join = starter.components[0]?.components[0];
+  assert.ok(join && 'label' in join && 'custom_id' in join);
+  assert.equal(join.custom_id, `gmc:join:${missionId}`);
+  assert.equal(join.label, 'Choose Crew Role');
+
   assert.equal((await sync.syncMission(guildId, missionId)).threadId, threadId);
-  store.join({ guildId, userId: crewId }, missionId, 'Pilot');
+  store.join({ guildId, userId: crewId }, missionId, 'Coordinator');
   const updated = await sync.syncMission(guildId, missionId);
   assert.equal(updated.revision, updated.syncedRevision);
   assert.equal(updated.roster[0]?.userId, crewId);
+  assert.equal((await visibleThread.fetchStarterMessage()).content, '1 open crew seat · Bring hauling equipment. Use the west pad.');
   assert.equal(creates, 1);
   assert.equal(edits, 2);
+  assert.equal(replies, 0);
 });
 
 function archiveFixture(t: TestContext, options: {
@@ -286,15 +311,21 @@ test('notification worker checks current forum permissions before sending opted-
   const store = new Store(':memory:');
   t.after(() => store.close());
   const hiddenUserId = '888888888888888888';
+  const defaultUserId = '999999999999999999';
+  const optedOutUserId = '101010101010101010';
+  const noticesOff = { newMissions: false, missionUpdates: false, assistance: false };
   for (const userId of [crewId, hiddenUserId]) {
-    store.setPreferences(guildId, userId, { newMissions: true, missionUpdates: false, assistance: false });
+    store.setPreferences(guildId, userId, { ...noticesOff, newMissions: true });
   }
+  store.setPreferences(guildId, optedOutUserId, noticesOff);
+  assert.deepEqual(store.getPreferences(guildId, defaultUserId), noticesOff);
   const mission = store.createMission({ guildId, userId: ownerId }, forumId, {
     category: 'Mining', title: 'Ore run from Relay Station', description: 'Bring a mining ship.', rally: '',
     startsAt: null, capacity: 2, slots: [],
   }, missionId);
   store.recordThread(guildId, missionId, threadId);
   store.markSynced(guildId, missionId, mission.revision);
+  assert.deepEqual(store.pendingNotifications().map(({ userId }) => userId).sort(), [crewId, hiddenUserId]);
   const deliveries: { userId: string; nonce: string }[] = [];
   const forum = {
     id: forumId,

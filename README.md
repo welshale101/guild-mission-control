@@ -63,7 +63,7 @@ The web portal stays off until `WEB_BASE_URL`, `DISCORD_CLIENT_SECRET` and `WEB_
 
 | Control | What members can do |
 | --- | --- |
-| **Post Mission** | Pick a category and enter the mission details, optional timing, and crew capacity. The bot publishes a forum thread whose name includes the mission's numeric ID. |
+| **Post Mission** | Choose the crew size and any reserved roles, then pick a category and enter mission details. The bot publishes a forum thread whose name includes the mission's numeric ID. |
 | **Browse Missions** | Filter current missions, read their briefings, and open their forum posts. |
 | **My Missions** | Find missions you posted or joined, including missions you later left. |
 | **Mission History** | Find completed and cancelled missions and open their stored briefings and activity logs. |
@@ -71,15 +71,11 @@ The web portal stays off until `WEB_BASE_URL`, `DISCORD_CLIENT_SECRET` and `WEB_
 | **Player Profile** | Privately record your guild handle, equipment or resources, and preferred roles for this server. |
 | **Help and Instructions** | Review the controls and mission workflow in Discord. |
 
-Enter an optional start time such as `2027-01-15 20:00 UTC` or `2027-01-15T15:00-05:00`. Discord displays it in the reader's local time. Include requirements in the briefing and use the optional rally-point field to tell the crew where to meet. In the crew field, put a total of 1–25 seats on the first line and optional role reservations on following lines. The default is four seats. The organizer occupies a separate place from the advertised seats. The following entry reserves one seat for a coordinator and two for support, with one general seat open.
+Enter an optional start time such as `2027-01-15 20:00 UTC` or `2027-01-15T15:00-05:00`. Discord displays it in the reader's local time. Include requirements in the briefing and use the optional rally-point field to tell the crew where to meet.
 
-```text
-4
-Coordinator, 1
-Support, 2
-```
+In **Post Mission**, use **Total crew size** to pick 1–25 available seats. The default is four, and the mission lead has a separate seat. Use **Add or Edit Crew Role** to pick a role and enter how many seats to reserve. For example, with a total of four, add one **Coordinator** and two **Support** seats. The remaining seat stays open as **General Crew**. Choose **Custom role** to enter a different name. To remove a role, select it and enter `0`. Pick a category to open the mission briefing when the crew setup is ready.
 
-In the mission post, use **Join Crew** or **Leave Crew** to update the roster, and **Activity Log** to review changes. Use thread replies to coordinate location, voice, and any changes before departure. The organizer or a moderator uses **Manage Mission** to start, complete, or cancel it. The mission lead and crew can use **Request Assistance** to send a help request to members who opted in. Closing a mission preserves it in **Mission History**. Completing a mission also archives its Discord thread so it leaves the active forum listing. The briefing, roster, and activity log stay available in **Mission History**.
+Each mission's starter includes its open seats or current status and a short briefing for Discord's forum preview. Open the mission post to use **Choose Crew Role** when the mission has named roles or **Join Crew** for general signups. Use **Leave Crew** to release a seat and **Activity Log** to review changes. Use thread replies to coordinate location, voice, and any changes before departure. The organizer or a moderator uses **Manage Mission** to start, complete, or cancel it. The mission lead and crew can use **Request Assistance** to send a help request to members who opted in. Closing a mission preserves it in **Mission History**. Completing a mission also archives its Discord thread so it leaves the active forum listing. The briefing, roster, and activity log stay available in **Mission History**.
 
 The board supports Combat, Security, Logistics, Mining, Salvage, Medical, Exploration, Crew Recruitment, Construction, Training, and Social missions.
 
